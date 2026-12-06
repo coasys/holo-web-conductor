@@ -49,3 +49,4 @@ packages/extension/test/lib/WebConductorAppClient-*.js
 # Playwright test artifacts
 .playwright-user-data*/
 packages/e2e/test-results/
+release-ad4m/
