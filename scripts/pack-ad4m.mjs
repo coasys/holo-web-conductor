@@ -12,10 +12,12 @@
  * Usage: node scripts/pack-ad4m.mjs [tag]
  *   tag defaults to `ad4m-hwc-<short sha of HEAD>`.
  *
- * Output: release-ad4m/<name>-<version>.tgz per package. The @hwc/* and
- * @holo-host/lair cross-dependencies inside each packed package.json
- * point at the sibling tarballs of the same release, so a consumer
- * package.json can pin all three by URL:
+ * Output: release-ad4m/<name>-<version>.tgz per package. Each tarball
+ * is self-contained: @hwc/* and @holo-host/lair cross-dependencies are
+ * packed inside it as bundleDependencies, so consumers only ever see
+ * remote specs in their own package.json (npm's `allow-remote=root`
+ * covers them; a plain registry dep edge to the unpublished names would
+ * fail).
  *
  *   "@hwc/core": "https://github.com/coasys/holo-web-conductor/releases/download/<tag>/hwc-core-<version>.tgz"
  */
@@ -44,16 +46,15 @@ const SIBLINGS = new Set(PKGS.map((p) => p.name));
 const OUT = join(ROOT, 'release-ad4m');
 rmSync(OUT, { recursive: true, force: true });
 
-const tarballUrls = {};
-for (const pkg of PKGS) {
-  const src = JSON.parse(readFileSync(join(ROOT, pkg.dir, 'package.json'), 'utf8'));
-  tarballUrls[pkg.name] = tarballUrl(pkg.name, VERSION);
-}
-
+// Build each package's stage dir: generated package.json + bundled dist.
+// Stages are created for every package first so a later package can nest
+// its hwc siblings' stages under its own node_modules (bundleDependencies).
+const stages = {};
 for (const pkg of PKGS) {
   const pkgDir = join(ROOT, pkg.dir);
   const src = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
   const stage = join(OUT, 'pkg', pkg.name);
+  stages[pkg.name] = stage;
 
   await esbuild.build({
     entryPoints: pkg.entries.map((e) => join(pkgDir, e)),
@@ -65,10 +66,10 @@ for (const pkg of PKGS) {
     packages: 'external',
   });
 
+  // hwc siblings keep their "*" spec — the bundled copy satisfies it, so
+  // npm never resolves the unpublished name against the registry.
+  const bundled = Object.keys(src.dependencies || {}).filter((d) => SIBLINGS.has(d));
   const deps = { ...(src.dependencies || {}) };
-  for (const name of Object.keys(deps)) {
-    if (SIBLINGS.has(name)) deps[name] = tarballUrls[name];
-  }
 
   const exportsMap = {
     '.': './dist-ad4m/index.js',
@@ -86,14 +87,32 @@ for (const pkg of PKGS) {
     type: 'module',
     main: './dist-ad4m/index.js',
     exports: exportsMap,
-    files: ['dist-ad4m'],
+    files: ['dist-ad4m', 'node_modules'],
     dependencies: deps,
+    bundleDependencies: bundled,
   };
   mkdirSync(stage, { recursive: true });
   writeFileSync(join(stage, 'package.json'), JSON.stringify(outJson, null, 2) + '\n');
-
-  execSync(`npm pack --pack-destination ${JSON.stringify(OUT)}`, { cwd: stage, stdio: 'inherit' });
 }
+
+// Nest each package's hwc siblings inside its own stage so the tarball is
+// self-contained.
+for (const pkg of PKGS) {
+  const stage = stages[pkg.name];
+  const src = JSON.parse(readFileSync(join(ROOT, pkg.dir, 'package.json'), 'utf8'));
+  for (const name of Object.keys(src.dependencies || {}).filter((d) => SIBLINGS.has(d))) {
+    const dest = join(stage, 'node_modules', name);
+    mkdirSync(join(dest, '..'), { recursive: true });
+    execSync(`cp -r ${JSON.stringify(stages[name])} ${JSON.stringify(dest)}`);
+  }
+}
+
+for (const pkg of PKGS) {
+  execSync(`npm pack --pack-destination ${JSON.stringify(OUT)}`, { cwd: stages[pkg.name], stdio: 'inherit' });
+}
+
+const tarballUrls = {};
+for (const pkg of PKGS) tarballUrls[pkg.name] = tarballUrl(pkg.name, VERSION);
 
 console.log('\nPacked for release tag', TAG);
 for (const [name, url] of Object.entries(tarballUrls)) {
