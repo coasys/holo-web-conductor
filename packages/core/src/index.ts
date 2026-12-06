@@ -56,6 +56,7 @@ export * from './dht';
 // Re-export hash module (excluding ActionType which is re-exported from storage)
 export {
   computeAppEntryHash,
+  computeEntryHash,
   computeAgentEntryHash,
   computeActionHashV2,
   computeWasmHash,
